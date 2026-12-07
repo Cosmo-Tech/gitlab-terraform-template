@@ -1,0 +1,96 @@
+variables:
+  TERRAFORM_TFVARS: "/app/terraform.tfvars"
+
+  # Clean Terraform logs
+  TF_IN_AUTOMATION: "true"
+
+  # Azure authentication (az cli)
+  ARM_CLIENT_ID: "${AZURE_CLIENT_ID}"
+  ARM_CLIENT_SECRET: "${AZURE_CLIENT_SECRET}"
+
+
+workflow:
+  rules:
+    # Automatic Gitlab pipeline creation on push
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+    # Allow to create a manual Gitlab pipeline
+    - if: $CI_PIPELINE_SOURCE == "web"
+
+
+stages:
+  - plan
+  - apply
+
+
+default:
+  image:
+    name: registry.cosmotech.com/product/cosmotech-terraform-tenant:ggon
+    entrypoint: ["/bin/sh", "-c"]
+  before_script:
+    - cp -f "${CI_PROJECT_DIR}/terraform.tfvars" $TERRAFORM_TFVARS
+    - cd /app
+
+    - export CLOUD_PROVIDER="$(cat $TERRAFORM_TFVARS | grep -v '#' | grep cloud_provider | head -n 1 | sed 's|.*"\(.*\)"|\1|')"
+    - export CLUSTER_NAME="$(cat $TERRAFORM_TFVARS | grep -v '#' | grep cluster_name | head -n 1 | sed 's|.*"\(.*\)"|\1|')"
+
+    # Helm auth
+    - |
+      if [ -n "$DOCKER_AUTH_CONFIG" ]; then
+        mkdir -p ~/.config/helm/registry
+        printf '%s\n' "$DOCKER_AUTH_CONFIG" > ~/.config/helm/registry/config.json
+      fi
+      true
+
+    # Non-blocking authentication tries
+    - |
+      if [ -n "$CLUSTER_NAME" ]; then
+
+        ## Azure
+        if [ "$CLOUD_PROVIDER" = "azure" ]; then
+          export ARM_SUBSCRIPTION_ID="$(cat $TERRAFORM_TFVARS | grep -v '#' | grep azure_subscription_id | head -n 1 | sed 's|.*"\(.*\)"|\1|')"
+          export ARM_TENANT_ID="$(cat $TERRAFORM_TFVARS | grep -v '#' | grep azure_entra_tenant_id | head -n 1 | sed 's|.*"\(.*\)"|\1|')"
+
+          az login --service-principal -u "$ARM_CLIENT_ID" -p "$ARM_CLIENT_SECRET" --tenant "$ARM_TENANT_ID" --output none
+          az aks get-credentials --resource-group "$CLUSTER_NAME" --name "$CLUSTER_NAME" --overwrite-existing
+
+        # AWS
+        elif [ "$CLOUD_PROVIDER" = "aws" ]; then
+          echo 'to define'
+
+        # GCP
+        elif [ "$CLOUD_PROVIDER" = "gcp" ]; then
+          echo 'to define'
+
+        # ON-PREMISE
+        elif [ "$CLOUD_PROVIDER" = "onpremise" ]; then
+          echo 'to define'
+
+        else
+          echo 'error: CLOUD_PROVIDER not found'
+
+        fi
+      fi
+      true
+
+    - env
+
+
+terraform:plan:
+  stage: plan
+  needs: []
+  script:
+    - sh -e ./_run-terraform.sh
+  rules:
+    - when: manual
+      allow_failure: true
+
+
+terraform:apply:
+  stage: apply
+  needs: []
+  script:
+    - sh -e ./_run-terraform.sh --apply
+  rules:
+    - when: manual
+      allow_failure: false
